@@ -1,4 +1,8 @@
-"""Comprehensive scenario, determinism (2x), and live Streamable HTTP tests for houseguard-mcp."""
+"""집지킴이 엔진 검증: 연습 사례, 오탐 방지, 경계값, 2회 반복 동일성, 실제 HTTP 호출.
+
+실행: python test_scenarios.py          (엔진만)
+      python test_scenarios.py --live   (서버를 띄워 /mcp 로 실제 호출까지)
+"""
 from __future__ import annotations
 
 import json
@@ -10,157 +14,145 @@ import urllib.request
 
 import core
 
-
-SCENARIOS = [
-    {
-        "name": "S1_서울_빌라_HUG초과_익일근저당_독소특약",
-        "kwargs": {
-            "raw_registry_text": "소재지: 서울특별시 강서구 화곡동 123-4 202호\n소유자: 홍길동\n을구 1번 근저당권설정 채권최고액 금 9,600만원",
-            "contract_text": "특약: 전입신고는 임대인 요청 시 일주일 유예하며, 잔금일 근저당 추가 설정에 이의 제기하지 않고 보증보험 가입은 협조하지 않는다.",
-            "deposit_manwon": 23000,
-            "market_price_manwon": 24000,
-            "public_price_manwon": 16000,
-            "region": "서울",
-            "housing_type": "빌라/다세대",
-        },
-        "expect_grade": "계약금지",
-    },
-    {
-        "name": "S2_신탁부동산_수탁자동의누락_임의경매",
-        "kwargs": {
-            "raw_registry_text": "소재지: 인천광역시 미추홀구 주안동 55-1\n소유자: (주)미래신탁\n갑구 3번 신탁등기 (신탁원부 제2025-11호)\n갑구 5번 임의경매개시결정\n을구 1번 근저당권설정 채권최고액 금 1억 2,000만원",
-            "contract_text": "신탁 물건이나 위탁자 단독 체결하고 신탁원부 확인 생략한다.",
-            "deposit_manwon": 14000,
-            "market_price_manwon": 21000,
-            "public_price_manwon": 15000,
-            "region": "인천",
-            "housing_type": "빌라/다세대",
-        },
-        "expect_grade": "계약금지",
-    },
-    {
-        "name": "S3_청년_월세_소액임차인_서울_안전물건",
-        "kwargs": {
-            "raw_registry_text": "소재지: 서울특별시 관악구 봉천동 88-9\n소유자: 김철수\n제한물권 없음",
-            "contract_text": "통상 사용 마모는 임대인 부담이며 HUG 보증보험 미가입 시 무효로 한다.",
-            "deposit_manwon": 5000,
-            "market_price_manwon": 22000,
-            "public_price_manwon": 16000,
-            "region": "서울",
-            "housing_type": "원룸/다가구",
-        },
-        "expect_grade": "안전",
-    },
-    {
-        "name": "S4_빌라_깡통84퍼센트_원상복구독소_위험구간",
-        "kwargs": {
-            "raw_registry_text": "소재지: 경기도 수원시 팔달구 인계동 11-2\n소유자: (주)스마트하우징",
-            "contract_text": "원상복구는 벽지 장판 노후 포함 일체 임차인이 부담한다.",
-            "deposit_manwon": 18500,
-            "market_price_manwon": 22000,
-            "public_price_manwon": 14000,
-            "region": "과밀억제",
-            "housing_type": "빌라/다세대",
-            "is_illegal_building": False,
-        },
-        "expect_grade": "위험",
-    },
-    {
-        "name": "S5_부산_아파트_주의구간_세금완납회피",
-        "kwargs": {
-            "raw_registry_text": "소재지: 부산광역시 해운대구 좌동 777\n소유자: 이영희\n을구 1번 근저당권설정 채권최고액 금 1억 1,000만원",
-            "contract_text": "국세·지방세 완납증명은 별도 확인 않고 추후 정산한다.",
-            "deposit_manwon": 22000,
-            "market_price_manwon": 45000,
-            "public_price_manwon": 32000,
-            "region": "부산",
-            "housing_type": "아파트",
-        },
-        "expect_grade": "주의",
-    },
-]
+PASS = 0
+FAIL: list[str] = []
 
 
-def _mcp_post(url: str, payload: dict) -> dict:
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read().decode("utf-8")
-        ctype = resp.headers.get("Content-Type", "")
-        if "text/event-stream" in ctype:
-            for line in raw.splitlines():
-                if line.startswith("data:"):
-                    return json.loads(line[5:].strip())
-        return json.loads(raw)
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASS
+    if cond:
+        PASS += 1
+    else:
+        FAIL.append(f"{name} {detail}")
+    print(("  통과 " if cond else "  실패 ") + name + (f" — {detail}" if detail and not cond else ""))
 
 
-def main() -> None:
-    # 1. Run 5 domain scenarios twice to verify byte-for-byte determinism
-    for sc in SCENARIOS:
-        res1 = core.full_jeonse_diagnosis(**sc["kwargs"])
-        res2 = core.full_jeonse_diagnosis(**sc["kwargs"])
-        assert json.dumps(res1, sort_keys=True, ensure_ascii=False) == json.dumps(res2, sort_keys=True, ensure_ascii=False), (
-            f"Determinism failed for {sc['name']}"
-        )
-        grade = res1["summary_risk_grade"]
-        assert grade == sc["expect_grade"], f"{sc['name']}: expected {sc['expect_grade']}, got {grade}"
-        print(f"[PASS 2x] {sc['name']} -> grade={grade}, clauses={res1['toxic_clause_audit']['detected_count']}")
+def run_case(key: str) -> dict:
+    c = core.SAMPLE_CASES[key]
+    return getattr(core, c["tool"])(**c["inputs"])
 
-    # 2. Live local Streamable HTTP /mcp check
-    port = 18765
-    env = os.environ.copy()
-    env["PORT"] = str(port)
-    proc = subprocess.Popen(
-        [sys.executable, os.path.join(os.path.dirname(__file__), "server.py")],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+
+def test_samples() -> None:
+    print("[1] 연습 사례 A~E")
+    a, b, c, d, e = (run_case(k) for k in "ABCDE")
+    check("A 계약금지", a["summary_risk_grade"] == "계약금지")
+    check("A 보증보험 한도 초과 6,440만", a["jeonse_safety"]["hug"]["excess_manwon"] == 6440)
+    check("A 독소 특약 3건(치명 2)", a["toxic_clause_audit"]["detected_count"] == 3 and a["toxic_clause_audit"]["critical_count"] == 2)
+    check("B 계약금지·신탁·경매", b["summary_risk_grade"] == "계약금지" and b["registry_analysis"]["is_trust"]
+          and b["registry_analysis"]["seizure_or_auction"][0]["type"] == "임의경매개시결정")
+    check("C 안전", c["summary_risk_grade"] == "안전")
+    check("C 말소된 근저당은 세지 않음", c["registry_analysis"]["total_prior_mortgage_manwon"] == 0
+          and c["registry_analysis"]["cancelled_entries_ignored"] == ["을구 1번"])
+    check("C 보호 특약을 문제로 잡지 않음", c["toxic_clause_audit"]["detected_count"] == 0)
+    check("D 잔금 보류", d["verdict"] == "잔금 보류" and "15,600만 원" in d["changes"][0]["what"])
+    check("E 소액임차인 아님(2019년 근저당)", e["is_small_tenant_eligible"] is False and "trap_warning" in e)
+    check("E 예상 손실 6,200만", e["auction_simulation"]["estimated_loss_manwon"] == 6200)
+
+
+def test_clause_precision() -> None:
+    print("[2] 특약 검사 — 잡아야 할 것과 잡으면 안 되는 것")
+    safe = [
+        "임대인은 임차인의 전세자금대출 실행에 협조한다.",
+        "임대인은 잔금과 동시에 근저당을 말소한다.",
+        "임대인은 잔금일 다음 날까지 근저당권을 설정하지 않는다.",
+        "보증보험 가입이 거절되면 계약은 무효로 하고 계약금을 반환한다.",
+        "임대인은 잔금 당일 전입신고에 협조한다.",
+        "임대인은 계약일에 국세 납세증명서를 제출한다.",
+        "통상적인 마모는 원상복구 범위에서 제외한다.",
+    ]
+    for s in safe:
+        check(f"정상 문장 통과: {s[:22]}", core.audit_lease_clauses(s)["detected_count"] == 0)
+    bad = {
+        "전입신고는 잔금 후 한 달 뒤로 미룬다.": "NO_MOVE_IN",
+        "임대인이 잔금일에 대출을 받아 근저당을 설정하는 것에 동의한다.": "NEXT_DAY_MORTGAGE",
+        "보증보험 가입 불가 시 임대인은 책임지지 않는다.": "NO_INSURANCE",
+        "신탁 물건이나 수탁자 동의 없이 위탁자와 계약한다.": "TRUST_NO_CONSENT",
+        "임차인은 대항력과 우선변제권을 포기한다.": "PRIORITY_WAIVER",
+        "계약금은 어떠한 경우에도 반환하지 않는다.": "DEPOSIT_FORFEIT",
+        "근린생활시설임을 알고 계약하며 이의를 제기하지 않는다.": "ILLEGAL_UNIT",
+        "임대인이 주택을 매도하는 경우 임차인에게 통지 없이 할 수 있다.": "LANDLORD_CHANGE_SILENT",
+        "원상복구는 벽지 장판 노후 포함 일체 임차인이 부담한다.": "EXCESS_RESTORE",
+    }
+    for s, rid in bad.items():
+        found = [f["rule_id"] for f in core.audit_lease_clauses(s)["findings"]]
+        check(f"탐지 {rid}", found == [rid], str(found))
+
+
+def test_edges() -> None:
+    print("[3] 경계값·입력 실수")
+    r = core.evaluate_jeonse_safety(230_000_000, 240_000_000, 160_000_000)
+    check("원 단위 입력 자동 보정", r["hug"]["limit_manwon"] == 20160 and len(r["input_notes"]) == 3)
+    check("보증금 0 → 안내", "error" in core.evaluate_jeonse_safety(0, 20000))
+    check("빈 입력 → 판정 보류", core.full_jeonse_diagnosis()["summary_risk_grade"] == "판정 보류")
+    check("빈 등기부 → 안내", "error" in core.parse_registry_text(""))
+    check("잔금일이 계약일보다 빠름 → 안내", "error" in core.build_contract_timeline("2027-01-15", "2026-12-20"))
+    t = core.build_contract_timeline("2026-12-20", "2027-01-15", 24, 23000)
+    labels = {s.get("label"): s["when"] for s in t["steps"]}
+    check("대항력 발생일 = 잔금 다음 날", labels["다음 날 0시 — 대항력 발생"].startswith("2027-01-16"))
+    check("보증보험 마감 = 잔금 + 12개월", labels["보증보험 신청 마감"].startswith("2028-01-15"))
+    check("임대차 신고 기한 = 계약 + 30일", labels["임대차 신고 기한"].startswith("2027-01-19"))
+    check("서울 현행 기준", core.calculate_priority_repayment("서울 관악구", 16500)["priority_repayment_max_manwon"] == 5500)
+    check("서울 16,501만은 대상 아님", core.calculate_priority_repayment("서울", 16501)["is_small_tenant_eligible"] is False)
+    check("2021년 근저당 → 5,000만 한도", core.calculate_priority_repayment("서울", 9000, first_lien_date="2022-03-02")["priority_repayment_max_manwon"] == 5000)
+    check("2016년 근저당 → 범위 밖 안내", core.calculate_priority_repayment("서울", 9000, first_lien_date="2016-01-05")["is_small_tenant_eligible"] is None)
+    check("경기 광주는 광역시 등 권역", core.classify_region("경기도 광주시") == "광역")
+    check("부천은 과밀억제권역", core.classify_region("경기도 부천시 서어동") == "과밀")
+    check("낙찰가 1/2 한도", core.calculate_priority_repayment("서울", 5000, auction_price_manwon=8000)
+          ["auction_simulation"]["order"][0].endswith("4,000만 원"))
+    for raw, want in [("2억 3천", 23000), ("1억 8,000만원", 18000), ("금120,000,000원", 12000), ("5500만원", 5500)]:
+        check(f"금액 읽기 {raw}", core._parse_krw_amount(raw) == want)
+    masked = core.parse_registry_text("[갑구]\n1 소유권보존 2019년3월4일 소유자 김가나 800101-1234567 서울")
+    check("주민등록번호는 결과에 남기지 않음", "1234567" not in json.dumps(masked, ensure_ascii=False))
+
+
+def test_determinism() -> None:
+    print("[4] 같은 입력 → 같은 결과 (각 사례 3회)")
+    for k in core.SAMPLE_CASES:
+        outs = {json.dumps(run_case(k), ensure_ascii=False, sort_keys=True) for _ in range(3)}
+        check(f"사례 {k} 3회 동일", len(outs) == 1)
+
+
+def test_live() -> None:
+    print("[5] 실제 HTTP 호출 (/mcp)")
+    env = dict(os.environ, PORT="8765", PYTHONUTF8="1")
+    proc = subprocess.Popen([sys.executable, "server.py"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        endpoint = f"http://127.0.0.1:{port}/mcp"
-        init_res = None
-        for _ in range(30):
+        def rpc(method: str, params: dict, rid: int) -> dict:
+            req = urllib.request.Request(
+                "http://127.0.0.1:8765/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}).encode(),
+                headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+            )
+            body = urllib.request.urlopen(req, timeout=15).read().decode()
+            for line in body.splitlines():
+                if line.startswith("data:"):
+                    return json.loads(line[5:])
+            return json.loads(body)
+
+        for _ in range(40):
             try:
-                init_res = _mcp_post(endpoint, {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-03-26",
-                        "capabilities": {},
-                        "clientInfo": {"name": "test-client", "version": "1.0"},
-                    },
-                })
+                rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}, 1)
                 break
             except Exception:
-                time.sleep(0.3)
-        assert init_res and "result" in init_res, f"MCP initialize failed: {init_res}"
-
-        tools_res = _mcp_post(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        tools = [t["name"] for t in tools_res["result"]["tools"]]
-        assert len(tools) == 7, f"Expected 7 tools, got {len(tools)}: {tools}"
-        print(f"[PASS MCP tools/list] {len(tools)} tools: {tools}")
-
-        call_res = _mcp_post(endpoint, {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "full_jeonse_diagnosis", "arguments": SCENARIOS[0]["kwargs"]},
-        })
-        assert not call_res["result"].get("isError"), f"MCP tool call failed: {call_res}"
-        print("[PASS MCP tools/call] full_jeonse_diagnosis succeeded over live Streamable HTTP!")
+                time.sleep(0.5)
+        tools = rpc("tools/list", {}, 2)["result"]["tools"]
+        check("도구 11개 노출", len(tools) == 11, str(len(tools)))
+        sample = rpc("tools/call", {"name": "get_sample_case", "arguments": {"case_id": "A"}}, 3)["result"]
+        inputs = json.loads(sample["content"][0]["text"])["inputs"]
+        diag = rpc("tools/call", {"name": "full_jeonse_diagnosis", "arguments": inputs}, 4)["result"]
+        check("HTTP로 사례 A → 계약금지", json.loads(diag["content"][0]["text"])["summary_risk_grade"] == "계약금지")
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
-    main()
+    test_samples()
+    test_clause_precision()
+    test_edges()
+    test_determinism()
+    if "--live" in sys.argv:
+        test_live()
+    print(f"\n통과 {PASS}건, 실패 {len(FAIL)}건")
+    for f in FAIL:
+        print("  -", f)
+    sys.exit(1 if FAIL else 0)
